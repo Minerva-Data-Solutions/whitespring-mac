@@ -12,6 +12,11 @@ final class QuickCaptureController {
 
   init(model: AppModel) { self.model = model }
 
+  func close() {
+    current = nil
+    panel?.close()
+  }
+
   func show() {
     guard model.signedIn else { return }
     if let panel, panel.isVisible { // already open: keep what is typed
@@ -57,6 +62,7 @@ struct QuickCaptureView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
       TextField(L.quickPlaceholder, text: $text)
+        .disabled(sending) // what is shown is what is sent
         .textFieldStyle(.plain)
         .font(.title3)
         .focused($focused)
@@ -71,7 +77,7 @@ struct QuickCaptureView: View {
               try? await Task.sleep(for: .milliseconds(700))
               close()
             }
-            else { sending = false }
+            else { sending = false; focused = true }
           }
         }
       Text(added ? L.quickAdded : (model.message ?? L.quickHint))

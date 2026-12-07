@@ -145,6 +145,41 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(store.load() == other)
   }
 
+  @Test func aLateRefusalOfAnOlderTokenKeepsTheNewerOne() async throws {
+    let server = FakeServer { r in
+      if r.url!.path.contains("oauth-authorization-server") { return (200, discovery) }
+      if r.url!.path.hasSuffix("/oauth/token") { return (200, #"{"access_token":"t2","refresh_token":"r2","expires_in":3600}"#) }
+      return (404, "")
+    }
+    let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "t1", refreshToken: "r1", expiresAt: .distantFuture))
+    let session = Session(store: store, transport: server)
+    let t1 = try await session.authorization()
+    let t2 = try await session.authorization(renewingAfter: t1) // another request renewed it
+    #expect(t2.token == "t2")
+    #expect(await session.forget(ifStill: t1) == false) // t1's late 401
+    #expect(store.load()?.accessToken == "t2")
+  }
+
+  @Test func discoveryForAnEarlierConnectionIsNeverKept() async throws {
+    let server = FakeServer { r in
+      if r.url!.path.contains("oauth-authorization-server") {
+        return (200, r.url!.host == "b.example.com" ? discovery.replacingOccurrences(of: "ops.example.com", with: "b.example.com") : discovery)
+      }
+      if r.url!.path.hasSuffix("/oauth/token") { return (200, #"{"access_token":"new","refresh_token":"r2","expires_in":3600}"#) }
+      return (404, "")
+    }
+    let session = Session(store: MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "a", refreshToken: "r1", expiresAt: .distantPast)), transport: server)
+    let renewing = Task { try await session.authorization() }
+    try await Task.sleep(for: .milliseconds(5)) // discovery for ops.example.com is on its way
+    let b = Installation(typed: "b.example.com")!
+    try await session.signIn(Credentials(installation: b, kind: .oauth, accessToken: "b", refreshToken: "rb", expiresAt: .distantPast))
+    _ = try? await renewing.value
+    _ = try await session.authorization()
+    let tokenCalls = server.requests.filter { $0.url!.path.hasSuffix("/oauth/token") }
+    #expect(tokenCalls.allSatisfy { $0.url!.host == "b.example.com" || String(data: $0.httpBody ?? Data(), encoding: .utf8)?.contains("rb") == false })
+    #expect(tokenCalls.last?.url!.host == "b.example.com")
+  }
+
   @Test func signingOutForgetsBeforeTellingTheServer() async throws {
     let server = FakeServer { r in r.url!.path.contains("oauth-authorization-server") ? (200, discovery) : (200, "{}") }
     let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "a", refreshToken: "r1", expiresAt: .distantFuture))

@@ -47,7 +47,8 @@ public actor Session {
   private var credentials: Credentials?
   private var generation = 0
   private var renewal: Task<Authorization, Error>?
-  private var endpoints: OAuth.Endpoints?
+  /// The installation's OAuth endpoints, kept for the connection that found them.
+  private var endpoints: (generation: Int, value: OAuth.Endpoints)?
   private let now: @Sendable () -> Date
 
   public init(store: SecretStore, transport: Transport, now: @escaping @Sendable () -> Date = Date.init) {
@@ -86,7 +87,8 @@ public actor Session {
 
   /// Forgets the connection only if `refused` still belongs to it; false when the person has moved on.
   public func forget(ifStill refused: Authorization) -> Bool {
-    guard refused.generation == generation else { return false }
+    // A newer token of the same connection (another request renewed it meanwhile) is not the one refused.
+    guard refused.generation == generation, credentials?.accessToken == refused.token else { return false }
     forget()
     return true
   }
@@ -134,7 +136,7 @@ public actor Session {
     defer { if gen == generation { renewal = nil } }
     do {
       guard let refresh = c.refreshToken else { throw APIError.signedOut }
-      let ep = try await endpointsFor(c.installation)
+      let ep = try await endpointsFor(c.installation, generation: gen)
       let r = try await OAuth.refresh(refresh, endpoints: ep, installation: c.installation, transport: transport)
       guard gen == generation else { throw APIError.superseded } // signed out or in elsewhere meanwhile
       var next = c
@@ -159,10 +161,13 @@ public actor Session {
     }
   }
 
-  private func endpointsFor(_ installation: Installation) async throws -> OAuth.Endpoints {
-    if let endpoints { return endpoints }
+  private func endpointsFor(_ installation: Installation, generation gen: Int) async throws -> OAuth.Endpoints {
+    if let endpoints, endpoints.generation == gen { return endpoints.value }
     guard let ep = try await OAuth.discover(installation, transport: transport) else { throw APIError.signedOut }
-    endpoints = ep
+    // The answer may arrive after a sign-in elsewhere: never keep it for the new connection.
+    guard gen == generation else { throw APIError.superseded }
+    endpoints = (gen, ep)
     return ep
   }
+
 }

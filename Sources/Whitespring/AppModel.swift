@@ -188,6 +188,7 @@ final class AppModel {
 
   /// Forgets what the previous connection showed; answers still on their way for it are ignored.
   private func clear() {
+    capture.close() // a draft typed for one connection is never sent to another
     revision += 1
     me = nil
     timer = nil
