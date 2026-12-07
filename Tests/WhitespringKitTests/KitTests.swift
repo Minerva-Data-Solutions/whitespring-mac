@@ -123,10 +123,24 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(String(data: server.requests[0].httpBody!, encoding: .utf8) == #"{"taskId":"t1"}"#)
   }
 
-  @Test func aRefusedPersonalTokenSignsOut() async {
+  @Test func aRefusedPersonalTokenSignsOutAndIsForgotten() async {
     let server = FakeServer { _ in (401, "{}") }
-    let session = Session(store: MemoryStore(Credentials(installation: ins, kind: .personalToken, accessToken: "ws_x")), transport: server)
+    let store = MemoryStore(Credentials(installation: ins, kind: .personalToken, accessToken: "ws_x"))
+    let session = Session(store: store, transport: server)
     await #expect(throws: APIError.signedOut) { try await APIClient(session: session, transport: server).timer() }
+    #expect(store.load() == nil) // the next launch asks to sign in, instead of trying a revoked token again
+  }
+
+  @Test func aRenewedTokenTheServerStillRefusesIsForgotten() async {
+    let server = FakeServer { r in
+      if r.url!.path.contains("oauth-authorization-server") { return (200, discovery) }
+      if r.url!.path.hasSuffix("/oauth/token") { return (200, #"{"access_token":"new","refresh_token":"r2","expires_in":3600,"token_type":"Bearer"}"#) }
+      return (401, "{}")
+    }
+    let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: .distantFuture))
+    let session = Session(store: store, transport: server)
+    await #expect(throws: APIError.signedOut) { try await APIClient(session: session, transport: server).timer() }
+    #expect(store.load() == nil)
   }
 }
 

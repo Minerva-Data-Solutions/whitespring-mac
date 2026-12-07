@@ -61,6 +61,11 @@ public actor Session {
     if let c = credentials, c.kind == .oauth, let refresh = c.refreshToken, let ep = try? await endpointsFor(c.installation) {
       await OAuth.revoke(refresh, endpoints: ep, installation: c.installation, transport: transport)
     }
+    forget()
+  }
+
+  /// Forgets the connection here, when the server no longer accepts it: the next launch asks to sign in again.
+  public func forget() {
     renewal?.cancel()
     renewal = nil
     credentials = nil
@@ -71,7 +76,7 @@ public actor Session {
   public func accessToken(force: Bool = false) async throws -> String {
     guard let c = credentials else { throw APIError.signedOut }
     guard c.kind == .oauth else {
-      if force { throw APIError.signedOut } // a personal token the server refused: revoked or expired
+      if force { forget(); throw APIError.signedOut } // a personal token the server refused: revoked or expired
       return c.accessToken
     }
     if !force, let exp = c.expiresAt, exp.timeIntervalSince(now()) > 60 { return c.accessToken }
@@ -104,8 +109,7 @@ public actor Session {
       return next
     }
     catch APIError.signedOut {
-      credentials = nil
-      store.delete()
+      forget()
       throw APIError.signedOut
     }
   }

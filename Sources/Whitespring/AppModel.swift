@@ -102,14 +102,16 @@ final class AppModel {
 
   // MARK: Actions
 
-  func stop() { act { _ = try await self.api.stop() } }
-  func start(_ task: SuggestedTask) { act { _ = try await (self.running == nil ? self.api.start(taskId: task.id) : self.api.switchTo(taskId: task.id)) } }
+  func stop() { act { try await self.api.stop() } }
+  func start(_ task: SuggestedTask) {
+    act { if self.running == nil { try await self.api.start(taskId: task.id) } else { try await self.api.switchTo(taskId: task.id) } }
+  }
 
   /// Adds to today's quick list; true when it was added.
   func addQuickItem(_ title: String) async -> Bool {
     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return false }
-    do { _ = try await api.addQuickItem(title: t, day: Format.civilDay(Date())); return true }
+    do { try await api.addQuickItem(title: t, day: Format.civilDay(Date())); return true }
     catch { handle(error); return false }
   }
 
