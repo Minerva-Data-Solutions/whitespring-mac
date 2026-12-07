@@ -14,6 +14,8 @@ enum L {
   static let quickAdd = "Apunta a la llista…"
   static let openWeb = "Obre Whitespring"
   static let settings = "Configuració…"
+  static let settingsTitle = "Whitespring · Configuració"
+  static let menuBarHint = "Whitespring viu a la barra de menús, a dalt a la dreta. Si no hi veus la icona, la barra és plena i macOS l'amaga rere la càmera: treu-ne alguna altra arrossegant-la amb ⌘ fora de la barra, o amaga-la a Configuració del Sistema → Barra de menús."
   static let quit = "Surt"
   static let offline = "Sense connexió"
   static let offlineHelp = "Les accions tornaran quan hi hagi xarxa."

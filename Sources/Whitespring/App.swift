@@ -6,21 +6,28 @@ import WhitespringKit
 
 @main
 struct WhitespringApp: App {
-  @State private var model = AppModel()
+  @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
   var body: some Scene {
     MenuBarExtra {
-      MenuContent(model: model)
+      MenuContent(model: delegate.model)
     } label: {
-      BarLabel(model: model)
+      BarLabel(model: delegate.model)
     }
     .menuBarExtraStyle(.menu)
+  }
+}
 
-    Window(L.settings.replacingOccurrences(of: "…", with: ""), id: "settings") {
-      SettingsView(model: model)
-    }
-    .windowResizability(.contentSize)
-    .windowStyle(.titleBar)
+/// An app without a Dock icon shows nothing when it opens. So opening it again (from Finder or Launchpad) brings up
+/// its settings, and so does the first launch until it is signed in: the person always sees that it is running, even
+/// when the menu bar is too full to show its icon.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  let model = AppModel()
+
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    model.settings.show()
+    return false
   }
 }
 
@@ -44,7 +51,6 @@ struct BarLabel: View {
 
 struct MenuContent: View {
   let model: AppModel
-  @Environment(\.openWindow) private var openWindow
 
   var body: some View {
     if !model.signedIn {
@@ -94,8 +100,5 @@ struct MenuContent: View {
     Button(L.quit) { NSApp.terminate(nil) }.keyboardShortcut("q")
   }
 
-  private func openSettings() {
-    openWindow(id: "settings")
-    NSApp.activate()
-  }
+  private func openSettings() { model.settings.show() }
 }

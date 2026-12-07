@@ -3,6 +3,28 @@ import AppKit
 import SwiftUI
 import WhitespringKit
 
+/// The settings window, opened from the menu, on the first launch and when the app is opened again.
+@MainActor
+final class SettingsWindow {
+  private unowned let model: AppModel
+  private var window: NSWindow?
+
+  init(model: AppModel) { self.model = model }
+
+  func show() {
+    if window == nil {
+      let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
+      w.title = L.settingsTitle
+      w.styleMask = [.titled, .closable]
+      w.isReleasedWhenClosed = false
+      w.center()
+      window = w
+    }
+    NSApp.activate()
+    window!.makeKeyAndOrderFront(nil)
+  }
+}
+
 struct SettingsView: View {
   let model: AppModel
   @State private var address = ""
@@ -52,6 +74,7 @@ struct SettingsView: View {
           }
         }
       }
+      Text(L.menuBarHint).font(.caption).foregroundStyle(.secondary)
       if let msg = note ?? model.message {
         Text(msg).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently)
       }

@@ -38,6 +38,7 @@ final class AppModel {
   /// brings back a timer an action has just stopped.
   private var revision = 0
   @ObservationIgnored private(set) lazy var capture = QuickCaptureController(model: self)
+  @ObservationIgnored private(set) lazy var settings = SettingsWindow(model: self)
 
   init() {
     session = Session(store: KeychainStore(), transport: transport)
@@ -73,6 +74,7 @@ final class AppModel {
 
   private func start() async {
     installation = await session.installation
+    if installation == nil { settings.show() } // first launch: show where to sign in
     if !registerShortcut() { message = L.shortcutTaken(shortcut.label) }
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshSoon() }
