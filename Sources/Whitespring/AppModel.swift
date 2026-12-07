@@ -121,10 +121,10 @@ final class AppModel {
   }
 
   /// Adds to today's quick list; true when it was added.
-  func addQuickItem(_ title: String) async -> Bool {
+  func addQuickItem(_ title: String, day: String, key: String) async -> Bool {
     let t = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !t.isEmpty else { return false }
-    do { try await api.addQuickItem(title: t, day: Format.civilDay(Date())); return true }
+    do { try await api.addQuickItem(title: t, day: day, key: key); return true }
     catch { handle(error); return false }
   }
 
@@ -178,11 +178,12 @@ final class AppModel {
     catch { message = L.unreachable }
   }
 
+  /// The menu forgets the connection at once; the server is told afterwards.
   func signOut() async {
-    let forgotten = await session.signOut()
+    guard installation != nil else { return }
     clear()
     installation = nil
-    if !forgotten { message = L.keychainKept }
+    if !(await session.signOut()) { message = L.keychainKept }
   }
 
   /// Forgets what the previous connection showed; answers still on their way for it are ignored.

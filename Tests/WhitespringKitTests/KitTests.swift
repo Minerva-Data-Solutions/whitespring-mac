@@ -29,6 +29,12 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
   func delete() -> Bool { lock.withLock { value = nil }; return true }
 }
 
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var n = 0
+  func next() -> Int { lock.withLock { n += 1; return n } }
+}
+
 let ins = Installation(typed: "ops.example.com")!
 let discovery = #"{"issuer":"https://ops.example.com","authorization_endpoint":"https://ops.example.com/oauth/authorize","token_endpoint":"https://ops.example.com/oauth/token","revocation_endpoint":"https://ops.example.com/oauth/revoke"}"#
 let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"Maquetar la fitxa","projectId":"p","projectName":"Web nova","startedAt":"2026-12-07T09:00:00.000Z","endedAt":null,"durationSeconds":null,"source":"timer","billable":true,"note":null,"needsReview":false,"locked":false},"last":null,"longRunning":false,"serverNow":"2026-12-07T10:15:30Z","hourBank":null}"#
@@ -135,8 +141,39 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     let other = Credentials(installation: Installation(typed: "b.example.com")!, kind: .personalToken, accessToken: "ws_b")
     try await session.signIn(other)
     await #expect(throws: APIError.superseded) { try await session.authorization(renewingAfter: old) }
-    await session.forget(ifStill: old)
+    #expect(await session.forget(ifStill: old) == false)
     #expect(store.load() == other)
+  }
+
+  @Test func signingOutForgetsBeforeTellingTheServer() async throws {
+    let server = FakeServer { r in r.url!.path.contains("oauth-authorization-server") ? (200, discovery) : (200, "{}") }
+    let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "a", refreshToken: "r1", expiresAt: .distantFuture))
+    let session = Session(store: store, transport: server)
+    let leaving = Task { await session.signOut() }
+    try await Task.sleep(for: .milliseconds(5)) // the revocation is on its way
+    let other = Credentials(installation: Installation(typed: "b.example.com")!, kind: .personalToken, accessToken: "ws_b")
+    try await session.signIn(other)
+    #expect(await leaving.value)
+    #expect(store.load() == other)
+    #expect(server.requests.contains { $0.url!.path.hasSuffix("/oauth/revoke") })
+  }
+
+  @Test func aFailedRenewalLetsTheNextOneRunAlone() async throws {
+    let calls = Counter()
+    let server = FakeServer { r in
+      if r.url!.path.contains("oauth-authorization-server") { return (200, discovery) }
+      if r.url!.path.hasSuffix("/oauth/token") { return calls.next() == 1 ? (503, "{}") : (200, #"{"access_token":"new","refresh_token":"r2","expires_in":3600}"#) }
+      return (404, "")
+    }
+    let session = Session(store: MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: .distantPast)), transport: server)
+    async let a = try? session.authorization()
+    async let b = try? session.authorization()
+    _ = await (a, b) // both waited for the same failed renewal
+    async let c = session.authorization()
+    async let d = session.authorization()
+    let (x, y) = try await (c, d)
+    #expect(x.token == "new" && y.token == "new")
+    #expect(server.requests.filter { $0.url!.path.hasSuffix("/oauth/token") }.count == 2)
   }
 }
 
