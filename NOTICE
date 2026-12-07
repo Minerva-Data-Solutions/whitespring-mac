@@ -1,0 +1,9 @@
+Whitespring for Mac
+Copyright 2026 Minerva Data Solutions
+
+Licensed under the Apache License, Version 2.0 (see LICENSE). You may not use this software except in compliance
+with the License. Unless required by applicable law or agreed to in writing, it is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+
+The app has no third-party dependencies: it uses only Apple's frameworks (SwiftUI, AppKit, AuthenticationServices,
+Security, CryptoKit, ServiceManagement, Carbon).
