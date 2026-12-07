@@ -33,5 +33,8 @@ struct KeychainStore: SecretStore {
     guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
   }
 
-  func delete() { SecItemDelete(query as CFDictionary) }
+  func delete() -> Bool {
+    let status = SecItemDelete(query as CFDictionary)
+    return status == errSecSuccess || status == errSecItemNotFound
+  }
 }

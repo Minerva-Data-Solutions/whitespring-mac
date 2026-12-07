@@ -21,7 +21,11 @@ final class AppModel {
   private(set) var busy = false
   private(set) var message: String?
   var shortcut: ShortcutChoice {
-    didSet { UserDefaults.standard.set(shortcut.id, forKey: "shortcut"); registerShortcut() }
+    didSet {
+      guard shortcut != oldValue else { return }
+      if registerShortcut() { UserDefaults.standard.set(shortcut.id, forKey: "shortcut") }
+      else { message = L.shortcutTaken(shortcut.label); shortcut = oldValue } // keep the one that works
+    }
   }
 
   let transport: Transport = URLSessionTransport()
@@ -30,6 +34,9 @@ final class AppModel {
   private var poller: Timer?
   /// Set when the message came from a background read, so the next good read can clear it.
   private var messageFromRead = false
+  /// Counts reads and actions: a read applies its answer only if nothing newer started meanwhile, so a slow read never
+  /// brings back a timer an action has just stopped.
+  private var revision = 0
   @ObservationIgnored private(set) lazy var capture = QuickCaptureController(model: self)
 
   init() {
@@ -66,7 +73,7 @@ final class AppModel {
 
   private func start() async {
     installation = await session.installation
-    registerShortcut()
+    if !registerShortcut() { message = L.shortcutTaken(shortcut.label) }
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshSoon() }
     }
@@ -77,7 +84,8 @@ final class AppModel {
     await refresh()
   }
 
-  private func registerShortcut() {
+  @discardableResult
+  private func registerShortcut() -> Bool {
     Hotkey.shared.register(shortcut) { [weak self] in self?.capture.show() }
   }
 
@@ -85,19 +93,24 @@ final class AppModel {
 
   func refresh() async {
     guard installation != nil else { return }
+    revision += 1
+    let mine = revision
     do {
       let t = try await api.timer()
+      guard mine == revision else { return }
       timer = t
       readAt = Date()
       offline = false
       if messageFromRead { message = nil; messageFromRead = false }
-      if me == nil { me = try await api.me() }
+      if me == nil { let m = try await api.me(); if mine == revision { me = m } }
       if nextReadAt.map({ Date().timeIntervalSince($0) > 120 }) ?? true {
-        next = try await api.nextTask()
+        let n = try await api.nextTask()
+        guard mine == revision else { return }
+        next = n
         nextReadAt = Date()
       }
     }
-    catch { handle(error, fromRead: true) }
+    catch { if mine == revision { handle(error, fromRead: true) } }
   }
 
   // MARK: Actions
@@ -125,6 +138,7 @@ final class AppModel {
     busy = true
     message = nil
     messageFromRead = false
+    revision += 1 // reads already on their way are older than this action
     Task {
       defer { busy = false }
       do {
@@ -139,6 +153,7 @@ final class AppModel {
   private func handle(_ error: Error, fromRead: Bool = false) {
     messageFromRead = fromRead
     switch error {
+    case APIError.superseded: return
     case APIError.offline: offline = true
     case APIError.signedOut:
       installation = nil
@@ -156,21 +171,29 @@ final class AppModel {
   func signIn(with credentials: Credentials) async {
     do {
       try await session.signIn(credentials)
+      clear()
       installation = credentials.installation
-      me = nil
-      nextReadAt = nil
-      message = nil
       await refresh()
     }
     catch { message = L.unreachable }
   }
 
   func signOut() async {
-    await session.signOut()
+    let forgotten = await session.signOut()
+    clear()
     installation = nil
+    if !forgotten { message = L.keychainKept }
+  }
+
+  /// Forgets what the previous connection showed; answers still on their way for it are ignored.
+  private func clear() {
+    revision += 1
     me = nil
     timer = nil
     next = nil
+    nextReadAt = nil
+    message = nil
+    messageFromRead = false
   }
 
   // MARK: Open at login (SMAppService)

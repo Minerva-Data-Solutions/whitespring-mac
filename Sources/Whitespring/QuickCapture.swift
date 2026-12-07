@@ -35,6 +35,7 @@ struct QuickCaptureView: View {
   let close: () -> Void
   @State private var text = ""
   @State private var added = false
+  @State private var sending = false
   @FocusState private var focused: Bool
 
   var body: some View {
@@ -45,12 +46,15 @@ struct QuickCaptureView: View {
         .focused($focused)
         .accessibilityLabel(L.quickTitle)
         .onSubmit {
+          guard !sending else { return } // Return twice adds once
+          sending = true
           Task {
             if await model.addQuickItem(text) {
               added = true
               try? await Task.sleep(for: .milliseconds(700))
               close()
             }
+            else { sending = false }
           }
         }
       Text(added ? L.quickAdded : (model.message ?? L.quickHint))

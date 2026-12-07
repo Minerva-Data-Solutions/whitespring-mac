@@ -28,8 +28,10 @@ final class Hotkey {
   private var handler: EventHandlerRef?
   fileprivate var action: (() -> Void)?
 
-  /// Registers `choice` (replacing the previous one); `action` runs on the main thread when it is pressed.
-  func register(_ choice: ShortcutChoice, action: @escaping () -> Void) {
+  /// Registers `choice` (replacing the previous one); `action` runs on the main thread when it is pressed. False when
+  /// another app already holds that combination.
+  @discardableResult
+  func register(_ choice: ShortcutChoice, action: @escaping () -> Void) -> Bool {
     self.action = action
     if handler == nil {
       var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
@@ -41,6 +43,8 @@ final class Hotkey {
     if let ref { UnregisterEventHotKey(ref) }
     ref = nil
     let id = EventHotKeyID(signature: OSType(0x5753_4D43), id: 1) // 'WSMC'
-    RegisterEventHotKey(choice.keyCode, choice.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+    let status = RegisterEventHotKey(choice.keyCode, choice.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+    if status != noErr { ref = nil }
+    return status == noErr
   }
 }

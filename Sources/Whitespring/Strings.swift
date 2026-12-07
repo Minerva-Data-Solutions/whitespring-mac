@@ -43,6 +43,8 @@ enum L {
   static let denied = "No s'ha donat accés."
   static let expired = "La sessió ha caducat o s'ha revocat. Torna a entrar."
   static let unreachable = "No s'ha pogut connectar amb la instal·lació."
+  static let keychainKept = "S'ha tancat la sessió, però el Clauer no l'ha deixat esborrar. Esborra «app.whitespring.desktop» a l'app Accés a Clauers."
+  static func shortcutTaken(_ label: String) -> String { "Una altra app ja fa servir \(label). Tria'n una altra." }
   static func failed(_ code: String) -> String { "No s'ha pogut fer (\(code))." }
   static func errorText(_ code: String) -> String {
     switch code {

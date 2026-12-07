@@ -9,6 +9,8 @@ public enum APIError: Error, Equatable, Sendable {
   case offline
   /// The server said no, with its stable code (`data.code`), e.g. `timer_running`, `forbidden`.
   case server(code: String, status: Int)
+  /// The answer belongs to a connection the person has since left: ignore it.
+  case superseded
 }
 
 public struct APIClient: Sendable {
@@ -30,8 +32,8 @@ public struct APIClient: Sendable {
   public func addQuickItem(title: String, day: String) async throws { let _: Done = try await call("POST", "quick-items", body: ["title": title, "day": day]) }
 
   private func call<T: Decodable>(_ method: String, _ path: String, body: [String: String]? = nil) async throws -> T {
-    guard let installation = await session.installation else { throw APIError.signedOut }
-    var request = URLRequest(url: installation.api.appending(path: path))
+    let auth = try await session.authorization()
+    var request = URLRequest(url: auth.installation.api.appending(path: path))
     request.httpMethod = method
     request.setValue("application/json", forHTTPHeaderField: "Accept")
     if let body {
@@ -39,11 +41,12 @@ public struct APIClient: Sendable {
       request.setValue(UUID().uuidString, forHTTPHeaderField: "Idempotency-Key")
       request.httpBody = try JSON.encoder.encode(body)
     }
-    var (data, http) = try await send(request, token: try await session.accessToken())
+    var (data, http) = try await send(request, token: auth.token)
     if http.statusCode == 401 {
-      // Maybe the token expired early: renew once and repeat (same Idempotency-Key, so a repeat is safe).
-      (data, http) = try await send(request, token: try await session.accessToken(force: true))
-      if http.statusCode == 401 { await session.forget(); throw APIError.signedOut }
+      // Maybe the token expired early: renew it, for this same connection only, and repeat once.
+      let again = try await session.authorization(renewingAfter: auth)
+      (data, http) = try await send(request, token: again.token)
+      if http.statusCode == 401 { await session.forget(ifStill: again); throw APIError.signedOut }
     }
     guard (200..<300).contains(http.statusCode) else { throw APIError.server(code: Self.code(data) ?? "http_\(http.statusCode)", status: http.statusCode) }
     return try JSON.decoder.decode(T.self, from: data)

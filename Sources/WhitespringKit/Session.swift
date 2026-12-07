@@ -26,7 +26,16 @@ public struct Credentials: Codable, Sendable, Equatable {
 public protocol SecretStore: Sendable {
   func load() -> Credentials?
   func save(_ credentials: Credentials) throws
-  func delete()
+  /// True when nothing is stored any more.
+  @discardableResult func delete() -> Bool
+}
+
+/// A token to send, tied to the connection it belongs to. `generation` changes with every sign-in and sign-out, so an
+/// answer that arrives after the person switched connections is never applied to the new one.
+public struct Authorization: Sendable, Equatable {
+  public let installation: Installation
+  public let token: String
+  public let generation: Int
 }
 
 /// Hands out a valid access token, renewing it when it is about to expire. One renewal at a time, ever: the server
@@ -36,6 +45,7 @@ public actor Session {
   private let store: SecretStore
   private let transport: Transport
   private var credentials: Credentials?
+  private var generation = 0
   private var renewal: Task<Credentials, Error>?
   private var endpoints: OAuth.Endpoints?
   private let now: @Sendable () -> Date
@@ -52,65 +62,100 @@ public actor Session {
 
   public func signIn(_ new: Credentials) throws {
     try store.save(new)
+    startOver()
     credentials = new
-    endpoints = nil
   }
 
-  /// Ends the connection on the server (OAuth) and forgets it here.
-  public func signOut() async {
+  /// Ends the connection on the server (OAuth) and forgets it here. False when the Keychain could not delete it.
+  public func signOut() async -> Bool {
     if let c = credentials, c.kind == .oauth, let refresh = c.refreshToken, let ep = try? await endpointsFor(c.installation) {
       await OAuth.revoke(refresh, endpoints: ep, installation: c.installation, transport: transport)
     }
-    forget()
+    return forget()
   }
 
   /// Forgets the connection here, when the server no longer accepts it: the next launch asks to sign in again.
-  public func forget() {
+  @discardableResult public func forget() -> Bool {
+    startOver()
+    credentials = nil
+    return store.delete()
+  }
+
+  /// Forgets the connection only if `refused` still belongs to it.
+  public func forget(ifStill refused: Authorization) {
+    if refused.generation == generation { forget() }
+  }
+
+  /// A token to send now. Renews an OAuth token in its last minute.
+  public func authorization() async throws -> Authorization {
+    guard let c = credentials else { throw APIError.signedOut }
+    if c.kind == .oauth, c.expiresAt.map({ $0.timeIntervalSince(now()) <= 60 }) ?? true {
+      return try await renew(c)
+    }
+    return Authorization(installation: c.installation, token: c.accessToken, generation: generation)
+  }
+
+  /// After the server refused `refused` (a 401): a renewed token for the same connection, or `signedOut`.
+  public func authorization(renewingAfter refused: Authorization) async throws -> Authorization {
+    guard refused.generation == generation, let c = credentials else { throw APIError.superseded }
+    guard c.kind == .oauth else {
+      forget() // a personal token the server refused: revoked or expired
+      throw APIError.signedOut
+    }
+    if c.accessToken != refused.token { return Authorization(installation: c.installation, token: c.accessToken, generation: generation) }
+    return try await renew(c)
+  }
+
+  private func startOver() {
+    generation += 1
     renewal?.cancel()
     renewal = nil
-    credentials = nil
-    store.delete()
+    endpoints = nil
   }
 
-  /// A token to send now. Renews an OAuth token in its last minute (or when `force`, after a 401).
-  public func accessToken(force: Bool = false) async throws -> String {
-    guard let c = credentials else { throw APIError.signedOut }
-    guard c.kind == .oauth else {
-      if force { forget(); throw APIError.signedOut } // a personal token the server refused: revoked or expired
-      return c.accessToken
-    }
-    if !force, let exp = c.expiresAt, exp.timeIntervalSince(now()) > 60 { return c.accessToken }
-    return try await renew(c).accessToken
-  }
-
-  private func renew(_ c: Credentials) async throws -> Credentials {
-    if let renewal { return try await renewal.value }
-    let transport = transport
-    let now = now
-    let task = Task<Credentials, Error> {
-      guard let refresh = c.refreshToken else { throw APIError.signedOut }
-      let ep = try await self.endpointsFor(c.installation)
-      do {
-        let r = try await OAuth.refresh(refresh, endpoints: ep, installation: c.installation, transport: transport)
-        var next = c
-        next.accessToken = r.accessToken
-        next.refreshToken = r.refreshToken ?? refresh
-        next.expiresAt = r.expiresIn.map { now().addingTimeInterval(TimeInterval($0)) }
-        return next
+  private func renew(_ c: Credentials) async throws -> Authorization {
+    let gen = generation
+    let task: Task<Credentials, Error>
+    if let renewal { task = renewal }
+    else {
+      let transport = transport
+      let now = now
+      task = Task<Credentials, Error> {
+        guard let refresh = c.refreshToken else { throw APIError.signedOut }
+        let ep = try await self.endpointsFor(c.installation)
+        do {
+          let r = try await OAuth.refresh(refresh, endpoints: ep, installation: c.installation, transport: transport)
+          var next = c
+          next.accessToken = r.accessToken
+          next.refreshToken = r.refreshToken ?? refresh
+          next.expiresAt = r.expiresIn.map { now().addingTimeInterval(TimeInterval($0)) }
+          return next
+        }
+        catch SignInError.expired { throw APIError.signedOut }
       }
-      catch SignInError.expired { throw APIError.signedOut }
+      renewal = task
     }
-    renewal = task
-    defer { renewal = nil }
     do {
       let next = try await task.value
-      try? store.save(next)
-      credentials = next
-      return next
+      guard gen == generation else { throw APIError.superseded } // signed out or in elsewhere meanwhile
+      renewal = nil
+      if credentials != next {
+        credentials = next
+        // The server has already retired the old refresh token: if the Keychain cannot take the new one, forget the
+        // old one too, or the next launch would send it again and the server would revoke the connection.
+        do { try store.save(next) } catch { store.delete() }
+      }
+      return Authorization(installation: next.installation, token: next.accessToken, generation: gen)
     }
-    catch APIError.signedOut {
-      forget()
-      throw APIError.signedOut
+    catch APIError.superseded { throw APIError.superseded }
+    catch {
+      guard gen == generation else { throw APIError.superseded }
+      renewal = nil
+      if case APIError.signedOut = error { forget() }
+      // Any other failure (no network) keeps the refresh token: whether the server used it or not, sending it again
+      // is never worse. If it was used, the server revokes the connection and the app asks to sign in, which is what
+      // setting it aside would have asked anyway.
+      throw error
     }
   }
 

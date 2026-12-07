@@ -26,7 +26,7 @@ final class MemoryStore: SecretStore, @unchecked Sendable {
   init(_ value: Credentials? = nil) { self.value = value }
   func load() -> Credentials? { lock.withLock { value } }
   func save(_ credentials: Credentials) throws { lock.withLock { value = credentials } }
-  func delete() { lock.withLock { value = nil } }
+  func delete() -> Bool { lock.withLock { value = nil }; return true }
 }
 
 let ins = Installation(typed: "ops.example.com")!
@@ -74,8 +74,15 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(try OAuth.code(from: ok, state: "s1", issuer: "https://ops.example.com") == "abc")
     #expect(throws: SignInError.server("state_mismatch")) { try OAuth.code(from: ok, state: "other", issuer: "https://ops.example.com") }
     #expect(throws: SignInError.server("issuer_mismatch")) { try OAuth.code(from: ok, state: "s1", issuer: "https://elsewhere.example") }
-    let denied = URL(string: "app.whitespring.desktop:/oauth?error=access_denied&state=s1")!
+    let denied = URL(string: "app.whitespring.desktop:/oauth?error=access_denied&state=s1&iss=https://ops.example.com")!
     #expect(throws: SignInError.denied) { try OAuth.code(from: denied, state: "s1", issuer: "https://ops.example.com") }
+    for bad in ["app.whitespring.desktop://other/oauth?code=abc&state=s1&iss=https://ops.example.com",
+                "app.whitespring.desktop:/elsewhere?code=abc&state=s1&iss=https://ops.example.com",
+                "app.whitespring.desktop:/oauth?code=abc&state=s1&state=s2&iss=https://ops.example.com"] {
+      #expect(throws: SignInError.server("bad_redirect")) { try OAuth.code(from: URL(string: bad)!, state: "s1", issuer: "https://ops.example.com") }
+    }
+    let noIssuer = URL(string: "app.whitespring.desktop:/oauth?code=abc&state=s1")!
+    #expect(throws: SignInError.server("issuer_mismatch")) { try OAuth.code(from: noIssuer, state: "s1", issuer: "https://ops.example.com") }
   }
 }
 
@@ -88,10 +95,10 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     }
     let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: Date().addingTimeInterval(-5)))
     let session = Session(store: store, transport: server)
-    async let a = session.accessToken()
-    async let b = session.accessToken()
+    async let a = session.authorization()
+    async let b = session.authorization()
     let (x, y) = try await (a, b)
-    #expect(x == "new" && y == "new")
+    #expect(x.token == "new" && y.token == "new")
     #expect(server.requests.filter { $0.url!.path.hasSuffix("/oauth/token") }.count == 1)
     #expect(store.load()?.refreshToken == "r2")
   }
@@ -100,8 +107,36 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     let server = FakeServer { r in r.url!.path.contains("oauth-authorization-server") ? (200, discovery) : (400, #"{"error":"invalid_grant"}"#) }
     let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: .distantPast))
     let session = Session(store: store, transport: server)
-    await #expect(throws: APIError.signedOut) { try await session.accessToken() }
+    await #expect(throws: APIError.signedOut) { try await session.authorization() }
     #expect(store.load() == nil)
+  }
+
+  @Test func aRenewalNeverLandsOnANewerConnection() async throws {
+    let server = FakeServer { r in
+      if r.url!.path.contains("oauth-authorization-server") { return (200, discovery) }
+      if r.url!.path.hasSuffix("/oauth/token") { return (200, #"{"access_token":"new","refresh_token":"r2","expires_in":3600}"#) }
+      return (404, "")
+    }
+    let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: .distantPast))
+    let session = Session(store: store, transport: server)
+    let renewing = Task { try await session.authorization() }
+    try await Task.sleep(for: .milliseconds(5)) // the renewal is on its way to the server
+    let other = Credentials(installation: Installation(typed: "b.example.com")!, kind: .personalToken, accessToken: "ws_b")
+    try await session.signIn(other)
+    await #expect(throws: APIError.superseded) { try await renewing.value }
+    #expect(store.load() == other)
+    #expect(try await session.authorization().token == "ws_b")
+  }
+
+  @Test func aLateRefusalNeverSignsOutANewerConnection() async throws {
+    let store = MemoryStore(Credentials(installation: ins, kind: .personalToken, accessToken: "ws_a"))
+    let session = Session(store: store, transport: FakeServer { _ in (404, "") })
+    let old = try await session.authorization()
+    let other = Credentials(installation: Installation(typed: "b.example.com")!, kind: .personalToken, accessToken: "ws_b")
+    try await session.signIn(other)
+    await #expect(throws: APIError.superseded) { try await session.authorization(renewingAfter: old) }
+    await session.forget(ifStill: old)
+    #expect(store.load() == other)
   }
 }
 

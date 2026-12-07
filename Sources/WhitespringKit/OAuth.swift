@@ -68,13 +68,16 @@ public enum OAuth {
     return c.url!
   }
 
-  /// The code from the redirect, after checking it answers our request (`state`) and comes from our installation
-  /// (`iss`, RFC 9207).
+  /// The code from the redirect, after checking it is our redirect, answers our request (`state`) and comes from our
+  /// installation (`iss`, RFC 9207, which Whitespring always sends). A parameter given twice is refused.
   public static func code(from callback: URL, state: String, issuer: String) throws -> String {
-    let items = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    guard let c = URLComponents(url: callback, resolvingAgainstBaseURL: false), c.scheme == callbackScheme, c.host == nil,
+          c.path == "/oauth" else { throw SignInError.server("bad_redirect") }
+    let items = c.queryItems ?? []
+    guard Set(items.map(\.name)).count == items.count else { throw SignInError.server("bad_redirect") }
     let value = { (name: String) in items.first { $0.name == name }?.value }
     guard value("state") == state else { throw SignInError.server("state_mismatch") }
-    if let iss = value("iss"), iss.trimmingSuffix("/") != issuer.trimmingSuffix("/") { throw SignInError.server("issuer_mismatch") }
+    guard let iss = value("iss"), iss.trimmingSuffix("/") == issuer.trimmingSuffix("/") else { throw SignInError.server("issuer_mismatch") }
     if let error = value("error") { throw error == "access_denied" ? SignInError.denied : SignInError.server(error) }
     guard let code = value("code"), !code.isEmpty else { throw SignInError.server("no_code") }
     return code
