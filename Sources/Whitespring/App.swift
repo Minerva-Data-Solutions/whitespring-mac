@@ -50,8 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   let model = AppModel()
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    if !flag { model.openWindow() }
-    return true
+    model.openWindow() // even when Configuració or a preview is the window still open
+    return false
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

@@ -10,7 +10,8 @@ import WhitespringKit
 @MainActor
 @Observable
 final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
-  @ObservationIgnored let webView: WKWebView
+  /// A new one after each sign-out, so nothing of the previous session (history, cached pages) stays in the window.
+  private(set) var webView: WKWebView
   /// The last page could not be loaded (no network, or the installation is down).
   private(set) var failed = false
   private(set) var title = L.appName
@@ -18,33 +19,51 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   @ObservationIgnored var onPage: (() -> Void)?
 
   @ObservationIgnored private var installation: Installation?
-  /// The OAuth consent waiting for its answer (the callback URL, or nil when the person went elsewhere).
-  @ObservationIgnored private var consent: CheckedContinuation<URL?, Never>?
+  /// Changes each time the window opens an installation or signs out: work started for an earlier one is dropped.
+  @ObservationIgnored private var epoch = 0
+  /// The OAuth consent waiting for its answer: only a callback from that web view's own page with its `state` ends it.
+  private struct Consent {
+    let answer: CheckedContinuation<URL?, Never>
+    let state: String
+    let webView: WKWebView
+  }
+  @ObservationIgnored private var consent: Consent?
   @ObservationIgnored private var observations: [NSKeyValueObservation] = []
   @ObservationIgnored private var popups: [NSWindow] = []
   @ObservationIgnored private var downloads: [ObjectIdentifier: URL] = [:]
 
   override init() {
+    webView = Self.makeWebView()
+    super.init()
+    attach(webView)
+  }
+
+  private static func makeWebView() -> WKWebView {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .default()
     config.applicationNameForUserAgent = "WhitespringMac/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev")"
-    webView = WKWebView(frame: .zero, configuration: config)
-    webView.allowsBackForwardNavigationGestures = true
-    webView.allowsMagnification = true
-    super.init()
-    webView.navigationDelegate = self
-    webView.uiDelegate = self
+    let view = WKWebView(frame: .zero, configuration: config)
+    view.allowsBackForwardNavigationGestures = true
+    view.allowsMagnification = true
+    return view
+  }
+
+  private func attach(_ view: WKWebView) {
+    view.navigationDelegate = self
+    view.uiDelegate = self
     observations = [
-      webView.observe(\.title) { [weak self] web, _ in
+      view.observe(\.title) { [weak self] web, _ in
         MainActor.assumeIsolated { self?.title = (web.title?.isEmpty == false ? web.title : nil) ?? L.appName }
       },
-      webView.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.onPage?() } },
+      view.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.onPage?() } },
     ]
   }
 
   // MARK: Loading
 
   func open(_ installation: Installation) {
+    epoch += 1
+    finishConsent(nil)
     self.installation = installation
     failed = false
     webView.load(URLRequest(url: installation.today))
@@ -57,79 +76,118 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
 
   func goHome() { if let installation { webView.load(URLRequest(url: installation.today)) } }
 
-  /// Signs out of the web too and forgets every cookie and stored page data of the app.
+  /// Signs out of the web too (asked of the server for at most 5 s), closes the windows the page opened and forgets
+  /// every cookie, stored page and the history of the app.
   func signOut() async {
-    if let url = webView.url, isInstallation(url) {
-      _ = try? await webView.callAsyncJavaScript(
-        "await fetch('/api/auth/sign-out', { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}' })",
-        contentWorld: .defaultClient)
-    }
+    epoch += 1
     finishConsent(nil)
+    let old = webView
+    let origin = installation?.origin
     installation = nil
-    webView.load(URLRequest(url: URL(string: "about:blank")!))
-    let store = WKWebsiteDataStore.default()
-    await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+    failed = false
+    closePopups()
+    webView = Self.makeWebView()
+    attach(webView)
+    if let origin, let url = old.url, Self.same(url, origin) {
+      _ = try? await old.callAsyncJavaScript(
+        "await fetch(url, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}', redirect: 'error', signal: AbortSignal.timeout(5000) })",
+        arguments: ["url": origin.appending(path: "api/auth/sign-out").absoluteString], contentWorld: .defaultClient)
+    }
+    old.stopLoading()
+    old.navigationDelegate = nil
+    old.uiDelegate = nil
+    await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
   }
 
-  /// The person is signed in on the web (the page is the installation's and its session answers `GET /me`). Read in a
-  /// world of its own, so the page's scripts cannot change the answer.
+  private func closePopups() {
+    for window in popups {
+      if let view = window.contentView as? WKWebView {
+        view.stopLoading()
+        view.loadHTMLString("", baseURL: nil)
+      }
+      window.close()
+    }
+    popups.removeAll()
+  }
+
+  /// The person is signed in on the web: the window shows the installation and its session answers `GET /me`. Asked
+  /// from a world of its own, with the address built here (not resolved by the page) and no redirects followed.
   func signedInOnWeb() async -> Bool {
-    guard let url = webView.url, isInstallation(url), !url.path().hasPrefix("/oauth") else { return false }
-    let status = try? await webView.callAsyncJavaScript(
-      "const r = await fetch('/api/v1/me', { credentials: 'same-origin' }); return r.status",
-      contentWorld: .defaultClient)
-    return (status as? NSNumber)?.intValue == 200
+    guard let installation, let url = webView.url, isInstallation(url), !url.path().hasPrefix("/oauth") else { return false }
+    let me = installation.api.appending(path: "me").absoluteString
+    let ok = try? await webView.callAsyncJavaScript(
+      "const r = await fetch(url, { credentials: 'same-origin', redirect: 'error' }); return r.status === 200 && r.url === url",
+      arguments: ["url": me], contentWorld: .defaultClient)
+    return (ok as? Bool) == true
   }
 
   // MARK: Access for the menu bar (OAuth, inside the window)
 
-  /// Shows the installation's consent page in the window and waits for the answer. Nil when the person went elsewhere
-  /// instead of answering. Afterwards the window goes back to the page it was on.
+  /// Shows the installation's consent page in the window and waits for the answer. Nil when the person went elsewhere,
+  /// the page could not load, or the window moved on (sign-out, another installation): a token obtained for a window
+  /// that moved on is revoked, never kept. Afterwards the window goes back to the page it was on.
   func authorize(transport: Transport) async throws -> Credentials? {
     guard let installation, consent == nil else { return nil }
+    let mine = epoch
     guard let endpoints = try await OAuth.discover(installation, transport: transport) else { throw SignInError.oauthOff }
+    guard mine == epoch, consent == nil else { return nil }
     let pkce = OAuth.PKCE()
     let state = OAuth.randomToken()
-    let back = webView.url.flatMap { isInstallation($0) ? $0 : nil } ?? installation.today
-    let callback: URL? = await withCheckedContinuation { cont in
-      consent = cont
-      webView.load(URLRequest(url: OAuth.authorizationURL(endpoints, installation: installation, pkce: pkce, state: state)))
+    let view = webView
+    // Back to where the person was, unless that was a sign-in page (the web app would only send them on from there).
+    let signInPages = ["/oauth", "/login", "/forgot", "/reset", "/invite"]
+    let back = view.url.flatMap { url in isInstallation(url) && !signInPages.contains { url.path().hasPrefix($0) } ? url : nil } ?? installation.today
+    let callback: URL? = await withCheckedContinuation { answer in
+      consent = Consent(answer: answer, state: state, webView: view)
+      view.load(URLRequest(url: OAuth.authorizationURL(endpoints, installation: installation, pkce: pkce, state: state)))
     }
-    if self.installation == installation, webView.url.map({ $0.path().hasPrefix("/oauth") }) ?? true { webView.load(URLRequest(url: back)) }
+    guard mine == epoch else { return nil }
+    if webView.url.map({ $0.path().hasPrefix("/oauth") }) ?? true { webView.load(URLRequest(url: back)) }
     guard let callback else { return nil }
     let code = try OAuth.code(from: callback, state: state, issuer: endpoints.issuer)
     let token = try await OAuth.exchange(code: code, pkce: pkce, endpoints: endpoints, installation: installation, transport: transport)
+    guard mine == epoch else {
+      if let refresh = token.refreshToken { await OAuth.revoke(refresh, endpoints: endpoints, installation: installation, transport: transport) }
+      return nil
+    }
     return Credentials(installation: installation, kind: .oauth, accessToken: token.accessToken, refreshToken: token.refreshToken,
                        expiresAt: token.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) })
   }
 
   private func finishConsent(_ url: URL?) {
-    consent?.resume(returning: url)
+    consent?.answer.resume(returning: url)
     consent = nil
   }
 
   // MARK: Where each address opens
 
-  private func isInstallation(_ url: URL) -> Bool {
-    guard let origin = installation?.origin else { return false }
-    return url.scheme?.lowercased() == origin.scheme && url.host()?.lowercased() == origin.host()?.lowercased() && url.port == origin.port
+  private static func same(_ url: URL, _ origin: URL) -> Bool {
+    url.scheme?.lowercased() == origin.scheme && url.host()?.lowercased() == origin.host()?.lowercased() && url.port == origin.port
   }
 
+  private func isInstallation(_ url: URL) -> Bool { installation.map { Self.same(url, $0.origin) } ?? false }
+
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
-    guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return (.allow, preferences) }
+    guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return (.cancel, preferences) }
+    let mainFrame = action.targetFrame?.isMainFrame ?? true
     if scheme == OAuth.callbackScheme { // the consent's answer: only ever read here, never opened
-      finishConsent(url)
+      if let c = consent, webView === c.webView, action.sourceFrame.isMainFrame, mainFrame,
+         action.sourceFrame.securityOrigin.host.lowercased() == installation?.origin.host()?.lowercased(),
+         URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "state" })?.value == c.state {
+        finishConsent(url)
+      }
       return (.cancel, preferences)
     }
     if action.shouldPerformDownload { return (.download, preferences) }
     switch scheme {
-    case "about", "blob", "data": return (.allow, preferences)
+    case "about", "blob": return (.allow, preferences)
+    case "data": return (mainFrame ? .cancel : .allow, preferences)
     case "http", "https":
-      if isInstallation(url) || action.targetFrame?.isMainFrame == false { return (.allow, preferences) }
-      NSWorkspace.shared.open(url) // another site: the person's own browser
+      if isInstallation(url) { return (.allow, preferences) }
+      if mainFrame { NSWorkspace.shared.open(url) } // another site: the person's own browser, never this window
       return (.cancel, preferences)
     default: // mailto:, tel:, webcal:…
-      NSWorkspace.shared.open(url)
+      if mainFrame { NSWorkspace.shared.open(url) }
       return (.cancel, preferences)
     }
   }
@@ -142,11 +200,11 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
     // Left the consent page without answering it: the menu bar stays as it was.
-    if consent != nil, webView == self.webView, let url = webView.url, !url.path().hasPrefix("/oauth") { finishConsent(nil) }
+    if let c = consent, webView === c.webView, let url = webView.url, !url.path().hasPrefix("/oauth") { finishConsent(nil) }
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if webView == self.webView { failed = false }
+    if webView === self.webView { failed = false }
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -154,7 +212,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     // Cancelled loads, and ones turned into downloads or handed to the browser, are not failures.
     if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
     if e.domain == WKError.errorDomain && e.code == 102 { return } // frame load interrupted by a policy change
-    if webView == self.webView { failed = true }
+    if let c = consent, webView === c.webView { finishConsent(nil) } // the consent page itself did not load
+    if webView === self.webView { failed = true }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
@@ -272,6 +331,7 @@ struct MainView: View {
     Group {
       if model.installation != nil {
         WebView(webView: model.web.webView)
+          .id(ObjectIdentifier(model.web.webView)) // a fresh view after a sign-out
           .overlay { if model.web.failed { Unreachable(model: model) } }
       }
       else {
@@ -323,7 +383,7 @@ private struct ConnectView: View {
         .onSubmit(go)
       Button(working ? L.connecting : L.continueLabel, action: go)
         .keyboardShortcut(.defaultAction)
-        .disabled(working || address.trimmingCharacters(in: .whitespaces).isEmpty)
+        .disabled(working || model.signingOut || address.trimmingCharacters(in: .whitespaces).isEmpty)
       if let note { Text(note).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently) }
     }
     .padding(48)

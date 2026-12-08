@@ -16,6 +16,10 @@ final class AppModel {
   private(set) var connecting = false
   /// OAuth is off at this installation: Configuració asks for a personal token instead.
   private(set) var oauthOff = false
+  /// Signing out is still cleaning up: no installation can be chosen until it ends.
+  private(set) var signingOut = false
+  /// Changes when the person chooses an installation or signs out: a connection that ends later is not kept.
+  private var epoch = 0
   private(set) var me: Me?
   // What the server said, and when the app read it (to keep counting on the server's clock).
   private(set) var timer: TimerState?
@@ -193,7 +197,9 @@ final class AppModel {
     check.timeoutInterval = 15
     guard let (_, http) = try? await transport.send(check) else { return L.unreachable }
     guard http.statusCode == 200 else { return L.notWhitespring }
+    guard !signingOut, self.installation == nil else { return nil }
     UserDefaults.standard.set(installation.origin.absoluteString, forKey: Self.installationKey)
+    epoch += 1
     self.installation = installation
     oauthOff = false
     connectAfterSignIn = true
@@ -222,9 +228,11 @@ final class AppModel {
     window.show()
     message = nil
     connecting = true
+    let mine = epoch
     Task {
       defer { connecting = false }
-      guard await web.signedInOnWeb() else {
+      guard await web.signedInOnWeb(), mine == epoch else {
+        guard mine == epoch else { return }
         connectAfterSignIn = true
         message = L.signInFirst
         web.goHome()
@@ -232,9 +240,10 @@ final class AppModel {
       }
       do {
         // Signed out (or moved to another installation) while the consent was open: that access is not kept.
-        if let credentials = try await web.authorize(transport: transport), credentials.installation == installation {
-          await signIn(with: credentials)
-        }
+        let credentials = try await web.authorize(transport: transport)
+        guard mine == epoch else { return }
+        if let credentials, credentials.installation == installation { await signIn(with: credentials) }
+        else { message = L.menuBarNotConnected }
       }
       catch SignInError.oauthOff { oauthOff = true; settings.show() }
       catch SignInError.denied { message = L.denied }
@@ -244,8 +253,10 @@ final class AppModel {
   }
 
   func signIn(with credentials: Credentials) async {
+    let mine = epoch
     do {
       try await session.signIn(credentials)
+      guard mine == epoch else { return } // signed out meanwhile: its sign-out, queued after this, forgets it
       clear()
       connected = true
       oauthOff = false
@@ -257,15 +268,20 @@ final class AppModel {
   /// Signs out of everything: the menu bar forgets its access at once (the server is told afterwards), the window signs
   /// out of the web and forgets its cookies, and the app asks for an installation again.
   func signOut() async {
-    guard installation != nil else { return }
+    guard installation != nil, !signingOut else { return }
+    signingOut = true
+    defer { signingOut = false }
+    epoch += 1
     clear()
     connected = false
     connectAfterSignIn = false
     oauthOff = false
     installation = nil
     UserDefaults.standard.removeObject(forKey: Self.installationKey)
+    // The Keychain is forgotten first (the server is told afterwards), without waiting for the web's sign-out.
+    let keychain = Task { await session.signOut() }
     await web.signOut()
-    if !(await session.signOut()) { message = L.keychainKept }
+    if !(await keychain.value) { message = L.keychainKept }
   }
 
   /// Forgets what the previous connection showed; answers still on their way for it are ignored.

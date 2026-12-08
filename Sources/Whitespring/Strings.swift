@@ -46,6 +46,7 @@ enum L {
   static let menuBar = "Barra de menús"
   static let menuBarOn = "Connectada"
   static let menuBarOff = "Sense connectar"
+  static let menuBarNotConnected = "La barra de menús no s'ha connectat. Ho pots tornar a provar amb «Connecta la barra de menús…»."
   static let signOut = "Tanca la sessió"
   static let signOutHelp = "Surts de la finestra i de la barra de menús, i pots triar una altra instal·lació."
   static let retry = "Torna-ho a provar"
