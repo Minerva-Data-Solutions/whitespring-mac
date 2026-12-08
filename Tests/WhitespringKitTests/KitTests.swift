@@ -267,3 +267,25 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(Format.civilDay(JSON.parseInstant("2026-12-07T23:30:00Z")!, timeZone: TimeZone(identifier: "Europe/Andorra")!) == "2026-12-08")
   }
 }
+
+@Suite struct DownloadsTests {
+  let folder = URL(filePath: "/Users/someone/Downloads")
+
+  @Test func keepsTheSuggestedName() {
+    #expect(Downloads.freeName(in: folder, for: "factura F-2026-0001.pdf", exists: { _ in false }).lastPathComponent == "factura F-2026-0001.pdf")
+  }
+
+  @Test func numbersANameAlreadyTaken() {
+    let taken: Set<String> = ["hores.csv", "hores 2.csv"]
+    #expect(Downloads.freeName(in: folder, for: "hores.csv", exists: { taken.contains($0.lastPathComponent) }).lastPathComponent == "hores 3.csv")
+    #expect(Downloads.freeName(in: folder, for: "notes", exists: { $0.lastPathComponent == "notes" }).lastPathComponent == "notes 2")
+  }
+
+  @Test func neverLeavesTheFolder() {
+    for bad in ["../../.ssh/authorized_keys", "/etc/passwd", "", "  ", ".zshrc", "a/../../b.txt"] {
+      let url = Downloads.freeName(in: folder, for: bad, exists: { _ in false })
+      #expect(url.deletingLastPathComponent().standardizedFileURL.path() == folder.standardizedFileURL.path() + "/", "\(bad)")
+      #expect(!url.lastPathComponent.hasPrefix("."), "\(bad)")
+    }
+  }
+}

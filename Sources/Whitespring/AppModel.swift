@@ -1,5 +1,6 @@
-// What the menu shows and does. The server holds the truth: the app reads the timer every 30 s, when the Mac wakes and
-// right after each action, and never changes anything on its own while offline.
+// What the app shows and does. The window is the installation's web app; the menu bar reads the timer every 30 s, when
+// the Mac wakes and right after each action, and never changes anything on its own while offline. The server holds
+// the truth.
 import AppKit
 import Observation
 import ServiceManagement
@@ -8,8 +9,13 @@ import WhitespringKit
 @MainActor
 @Observable
 final class AppModel {
-  // Connection
+  // Connection: the installation the window shows, and whether the menu bar has its own access to it (an OAuth token
+  // approved once in the window, or a personal token where OAuth is off).
   private(set) var installation: Installation?
+  private(set) var connected = false
+  private(set) var connecting = false
+  /// OAuth is off at this installation: Configuració asks for a personal token instead.
+  private(set) var oauthOff = false
   private(set) var me: Me?
   // What the server said, and when the app read it (to keep counting on the server's clock).
   private(set) var timer: TimerState?
@@ -39,6 +45,12 @@ final class AppModel {
   private var revision = 0
   @ObservationIgnored private(set) lazy var capture = QuickCaptureController(model: self)
   @ObservationIgnored private(set) lazy var settings = SettingsWindow(model: self)
+  @ObservationIgnored private(set) lazy var window = MainWindow(model: self)
+  let web = WebController()
+  /// Right after choosing an installation: the menu bar asks for its access as soon as the person is signed in on the
+  /// web, once. Later it is asked for from the menu or Configuració, never by itself.
+  private var connectAfterSignIn = false
+  private var checkingWeb = false
 
   init() {
     session = Session(store: KeychainStore(), transport: transport)
@@ -49,7 +61,6 @@ final class AppModel {
 
   // MARK: What the menu bar shows
 
-  var signedIn: Bool { installation != nil }
   var running: TimeEntry? { timer?.current }
 
   /// `Maquetar la fitxa · 1:15` while the timer runs; nothing otherwise (the icon is enough).
@@ -73,8 +84,12 @@ final class AppModel {
   // MARK: Lifecycle
 
   private func start() async {
-    installation = await session.installation
-    if installation == nil { settings.show() } // first launch: show where to sign in
+    let saved = await session.installation
+    installation = saved ?? Self.storedInstallation
+    connected = saved != nil
+    web.onPage = { [weak self] in self?.pageChanged() }
+    if let installation { web.open(installation) }
+    window.show()
     if !registerShortcut() { message = L.shortcutTaken(shortcut.label) }
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.refreshSoon() }
@@ -94,7 +109,7 @@ final class AppModel {
   func refreshSoon() { Task { await refresh() } }
 
   func refresh() async {
-    guard installation != nil else { return }
+    guard connected else { return }
     revision += 1
     let mine = revision
     do {
@@ -130,10 +145,7 @@ final class AppModel {
     catch { handle(error); return false }
   }
 
-  func openWeb() {
-    guard let url = installation?.today else { return }
-    NSWorkspace.shared.open(url)
-  }
+  func openWindow() { window.show() }
 
   private func act(_ work: @escaping () async throws -> Void) {
     guard !busy else { return }
@@ -158,7 +170,7 @@ final class AppModel {
     case APIError.superseded: return
     case APIError.offline: offline = true
     case APIError.signedOut:
-      installation = nil
+      connected = false
       me = nil
       timer = nil
       next = nil
@@ -168,23 +180,91 @@ final class AppModel {
     }
   }
 
-  // MARK: Signing in and out
+  // MARK: Choosing the installation, connecting the menu bar, signing out
+
+  private static let installationKey = "installation"
+  private static var storedInstallation: Installation? {
+    UserDefaults.standard.string(forKey: installationKey).flatMap(Installation.init(typed:))
+  }
+
+  /// Opens an installation in the window; the answer is what to tell the person when it is not one.
+  func choose(_ installation: Installation) async -> String? {
+    var check = URLRequest(url: installation.api.appending(path: "settings/public"))
+    check.timeoutInterval = 15
+    guard let (_, http) = try? await transport.send(check) else { return L.unreachable }
+    guard http.statusCode == 200 else { return L.notWhitespring }
+    UserDefaults.standard.set(installation.origin.absoluteString, forKey: Self.installationKey)
+    self.installation = installation
+    oauthOff = false
+    connectAfterSignIn = true
+    web.open(installation)
+    return nil
+  }
+
+  /// The web app moved to another page: right after choosing the installation, connect the menu bar once the person
+  /// has signed in there.
+  private func pageChanged() {
+    guard connectAfterSignIn, !connected, !connecting, !checkingWeb else { return }
+    checkingWeb = true
+    Task {
+      defer { checkingWeb = false }
+      if await web.signedInOnWeb(), connectAfterSignIn, !connected {
+        connectAfterSignIn = false
+        connect()
+      }
+    }
+  }
+
+  /// Gives the menu bar its access: the installation's consent page, in the window. Signed out on the web, the window
+  /// shows its sign-in page first and the consent follows.
+  func connect() {
+    guard installation != nil, !connecting else { return }
+    window.show()
+    message = nil
+    connecting = true
+    Task {
+      defer { connecting = false }
+      guard await web.signedInOnWeb() else {
+        connectAfterSignIn = true
+        message = L.signInFirst
+        web.goHome()
+        return
+      }
+      do {
+        // Signed out (or moved to another installation) while the consent was open: that access is not kept.
+        if let credentials = try await web.authorize(transport: transport), credentials.installation == installation {
+          await signIn(with: credentials)
+        }
+      }
+      catch SignInError.oauthOff { oauthOff = true; settings.show() }
+      catch SignInError.denied { message = L.denied }
+      catch SignInError.expired { message = L.expired }
+      catch { message = L.unreachable }
+    }
+  }
 
   func signIn(with credentials: Credentials) async {
     do {
       try await session.signIn(credentials)
       clear()
-      installation = credentials.installation
+      connected = true
+      oauthOff = false
       await refresh()
     }
     catch { message = L.unreachable }
   }
 
-  /// The menu forgets the connection at once; the server is told afterwards.
+  /// Signs out of everything: the menu bar forgets its access at once (the server is told afterwards), the window signs
+  /// out of the web and forgets its cookies, and the app asks for an installation again.
   func signOut() async {
     guard installation != nil else { return }
     clear()
+    connected = false
+    connectAfterSignIn = false
+    oauthOff = false
     installation = nil
+    UserDefaults.standard.removeObject(forKey: Self.installationKey)
+    await web.signOut()
     if !(await session.signOut()) { message = L.keychainKept }
   }
 
