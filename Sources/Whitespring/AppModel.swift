@@ -210,8 +210,12 @@ final class AppModel {
 
   /// The web app moved to another page: right after choosing the installation, connect the menu bar once the person
   /// has signed in there.
+  /// The web app moved to another page. The window decides who is signed in: right after choosing the installation the
+  /// menu bar connects once the person has signed in there, and while it is connected it follows the window: signing
+  /// out on the web (or someone else signing in) ends the menu bar's access too.
   private func pageChanged() {
-    guard connectAfterSignIn, !connected, !connecting else { return }
+    guard installation != nil, !connecting else { return }
+    guard connected || connectAfterSignIn else { return }
     // One check at a time; a page change during a check asks for another one when it ends, so the latest page always
     // gets its check (the person may finish signing in while an earlier check is still on its way).
     if checkingWeb { recheckWeb = true; return }
@@ -219,15 +223,35 @@ final class AppModel {
     recheckWeb = false
     let mine = epoch
     Task {
-      let signedIn = await web.signedInOnWeb()
+      let person = await web.webPerson()
       checkingWeb = false
       guard mine == epoch else { return }
-      if signedIn, connectAfterSignIn, !connected {
+      if connected {
+        switch person {
+        case .signedOut: await disconnectMenuBar(thenConnect: false)
+        case .signedIn(let email) where me != nil && email.lowercased() != me?.email.lowercased():
+          await disconnectMenuBar(thenConnect: true)
+        default: break
+        }
+      }
+      else if case .signedIn = person, connectAfterSignIn {
         connectAfterSignIn = false
         connect()
+        return
       }
-      else if recheckWeb { pageChanged() }
+      if recheckWeb { pageChanged() }
     }
+  }
+
+  /// The window's person signed out (or changed): the menu bar forgets its access and revokes it, and asks for its own
+  /// again once someone signs in.
+  private func disconnectMenuBar(thenConnect: Bool) async {
+    guard connected else { return }
+    clear()
+    connected = false
+    connectAfterSignIn = true
+    if !(await session.signOut()) { message = L.keychainKept }
+    if thenConnect { pageChanged() }
   }
 
   /// Gives the menu bar its access: the installation's consent page, in the window. Signed out on the web, the window

@@ -71,6 +71,7 @@ struct SettingsView: View {
         Text(msg).foregroundStyle(.secondary).accessibilityAddTraits(.updatesFrequently)
       }
     }
+    .onChange(of: model.installation) { token = "" } // a token typed for one installation never goes to another
     .formStyle(.grouped)
     .frame(width: 440)
     .fixedSize(horizontal: false, vertical: true)

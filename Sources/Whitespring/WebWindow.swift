@@ -110,15 +110,35 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     popups.removeAll()
   }
 
-  /// The person is signed in on the web: the window shows the installation and its session answers `GET /me`. Asked
-  /// from a world of its own, with the address built here (not resolved by the page) and no redirects followed.
-  func signedInOnWeb() async -> Bool {
-    guard let installation, let url = webView.url, isInstallation(url), !url.path().hasPrefix("/oauth") else { return false }
+  /// Who is signed in on the web, by the session's own `GET /me`. Asked from a world of its own, with the address built
+  /// here (not resolved by the page) and no redirects followed.
+  enum WebPerson: Equatable {
+    case signedIn(email: String)
+    case signedOut
+    case unknown // no answer (offline, another page, a check that timed out)
+  }
+
+  func webPerson() async -> WebPerson {
+    guard let installation, let url = webView.url, isInstallation(url), !url.path().hasPrefix("/oauth") else { return .unknown }
     let me = installation.api.appending(path: "me").absoluteString
-    let ok = try? await webView.callAsyncJavaScript(
-      "const r = await fetch(url, { credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(10000) }); return r.status === 200 && r.url === url",
-      arguments: ["url": me], contentWorld: .defaultClient)
-    return (ok as? Bool) == true
+    let answer = try? await webView.callAsyncJavaScript("""
+      const r = await fetch(url, { credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(10000) });
+      if (r.url !== url) return null;
+      if (r.status === 401) return '';
+      if (r.status !== 200) return null;
+      const me = await r.json();
+      return typeof me.email === 'string' ? me.email : null
+      """, arguments: ["url": me], contentWorld: .defaultClient)
+    switch answer as? String {
+    case nil: return .unknown
+    case "": return .signedOut
+    case let email?: return .signedIn(email: email)
+    }
+  }
+
+  func signedInOnWeb() async -> Bool {
+    if case .signedIn = await webPerson() { return true }
+    return false
   }
 
   // MARK: Access for the menu bar (OAuth, inside the window)
