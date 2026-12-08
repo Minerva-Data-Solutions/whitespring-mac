@@ -20,11 +20,7 @@ final class SignInFlow: NSObject, ASWebAuthenticationPresentationContextProvidin
     let state = OAuth.randomToken()
     let url = OAuth.authorizationURL(endpoints, installation: installation, pkce: pkce, state: state)
     let callback: URL? = try await withCheckedThrowingContinuation { cont in
-      let session = ASWebAuthenticationSession(url: url, callback: .customScheme(OAuth.callbackScheme)) { url, error in
-        if let url { cont.resume(returning: url) }
-        else if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin { cont.resume(returning: nil) }
-        else { cont.resume(throwing: error ?? SignInError.server("no_callback")) }
-      }
+      let session = Self.session(url, resuming: cont)
       session.presentationContextProvider = self
       session.prefersEphemeralWebBrowserSession = false
       running = session
@@ -36,5 +32,15 @@ final class SignInFlow: NSObject, ASWebAuthenticationPresentationContextProvidin
     let token = try await OAuth.exchange(code: code, pkce: pkce, endpoints: endpoints, installation: installation, transport: transport)
     return Credentials(installation: installation, kind: .oauth, accessToken: token.accessToken, refreshToken: token.refreshToken,
                        expiresAt: token.expiresIn.map { Date().addingTimeInterval(TimeInterval($0)) })
+  }
+
+  /// The system answers on one of its own queues, not the main thread: the handler is built outside the main actor so
+  /// Swift does not stop the app for running it there (0.1.0 crashed on every sign-in).
+  private nonisolated static func session(_ url: URL, resuming cont: CheckedContinuation<URL?, Error>) -> ASWebAuthenticationSession {
+    ASWebAuthenticationSession(url: url, callback: .customScheme(OAuth.callbackScheme)) { url, error in
+      if let url { cont.resume(returning: url) }
+      else if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin { cont.resume(returning: nil) }
+      else { cont.resume(throwing: error ?? SignInError.server("no_callback")) }
+    }
   }
 }
