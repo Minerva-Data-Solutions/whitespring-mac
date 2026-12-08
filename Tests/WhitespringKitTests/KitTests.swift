@@ -109,6 +109,21 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(store.load()?.refreshToken == "r2")
   }
 
+  @Test func aSignInPreparedBeforeASignOutIsNeverSaved() async throws {
+    let store = MemoryStore(nil)
+    let session = Session(store: store, transport: FakeServer { _ in (404, "") })
+    let prepared = await session.currentGeneration // e.g. the consent starts here
+    _ = await session.signOut()                      // the person signs out meanwhile
+    let late = Credentials(installation: ins, kind: .oauth, accessToken: "late", refreshToken: "r")
+    #expect(try await session.signIn(late, ifStill: prepared) == false)
+    #expect(store.load() == nil)
+    #expect(await session.isSignedIn == false)
+    // Prepared after the sign-out, it is kept.
+    let now = await session.currentGeneration
+    #expect(try await session.signIn(late, ifStill: now))
+    #expect(store.load() == late)
+  }
+
   @Test func aRevokedConnectionSignsOut() async {
     let server = FakeServer { r in r.url!.path.contains("oauth-authorization-server") ? (200, discovery) : (400, #"{"error":"invalid_grant"}"#) }
     let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: .distantPast))

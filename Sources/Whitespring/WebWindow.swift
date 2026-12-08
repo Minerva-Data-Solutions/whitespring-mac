@@ -85,6 +85,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     let origin = installation?.origin
     installation = nil
     failed = false
+    old.uiDelegate = nil // the old page can no longer open windows (it returns null) while it signs out
     closePopups()
     webView = Self.makeWebView()
     attach(webView)
@@ -95,7 +96,6 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     }
     old.stopLoading()
     old.navigationDelegate = nil
-    old.uiDelegate = nil
     await WKWebsiteDataStore.default().removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
   }
 
@@ -116,7 +116,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     guard let installation, let url = webView.url, isInstallation(url), !url.path().hasPrefix("/oauth") else { return false }
     let me = installation.api.appending(path: "me").absoluteString
     let ok = try? await webView.callAsyncJavaScript(
-      "const r = await fetch(url, { credentials: 'same-origin', redirect: 'error' }); return r.status === 200 && r.url === url",
+      "const r = await fetch(url, { credentials: 'same-origin', redirect: 'error', signal: AbortSignal.timeout(10000) }); return r.status === 200 && r.url === url",
       arguments: ["url": me], contentWorld: .defaultClient)
     return (ok as? Bool) == true
   }
@@ -204,7 +204,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if webView === self.webView { failed = false }
+    guard webView === self.webView else { return }
+    failed = false
+    onPage?()
   }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -216,6 +218,12 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     if webView === self.webView { failed = true }
   }
 
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    let e = error as NSError
+    if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+    if let c = consent, webView === c.webView { finishConsent(nil) } // the consent page broke off while loading
+  }
+
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { webView.reload() }
 
   // MARK: Windows the page opens, files it asks for
@@ -223,6 +231,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   /// A page of the installation (or a blank one the page fills in, like the PDF preview) opens in a window of its own;
   /// anything else goes to the browser.
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+    // Only the window of the installation open now (or one of its own windows) opens windows.
+    guard installation != nil, webView === self.webView || popups.contains(where: { $0.contentView === webView }) else { return nil }
     if let url = action.request.url, let scheme = url.scheme?.lowercased(), scheme != "about", !isInstallation(url) {
       if ["http", "https", "mailto"].contains(scheme) { NSWorkspace.shared.open(url) }
       return nil

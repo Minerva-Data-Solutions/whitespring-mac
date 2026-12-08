@@ -50,7 +50,7 @@ struct SettingsView: View {
             Button(L.tokenSave) {
               let t = token.trimmingCharacters(in: .whitespacesAndNewlines)
               guard !t.isEmpty else { return }
-              Task { await model.signIn(with: Credentials(installation: ins, kind: .personalToken, accessToken: t)); token = "" }
+              Task { await model.signIn(withToken: t); token = "" }
             }
             .disabled(token.isEmpty)
           }

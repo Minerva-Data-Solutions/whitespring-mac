@@ -55,6 +55,7 @@ final class AppModel {
   /// web, once. Later it is asked for from the menu or Configuració, never by itself.
   private var connectAfterSignIn = false
   private var checkingWeb = false
+  private var recheckWeb = false
 
   init() {
     session = Session(store: KeychainStore(), transport: transport)
@@ -210,14 +211,22 @@ final class AppModel {
   /// The web app moved to another page: right after choosing the installation, connect the menu bar once the person
   /// has signed in there.
   private func pageChanged() {
-    guard connectAfterSignIn, !connected, !connecting, !checkingWeb else { return }
+    guard connectAfterSignIn, !connected, !connecting else { return }
+    // One check at a time; a page change during a check asks for another one when it ends, so the latest page always
+    // gets its check (the person may finish signing in while an earlier check is still on its way).
+    if checkingWeb { recheckWeb = true; return }
     checkingWeb = true
+    recheckWeb = false
+    let mine = epoch
     Task {
-      defer { checkingWeb = false }
-      if await web.signedInOnWeb(), connectAfterSignIn, !connected {
+      let signedIn = await web.signedInOnWeb()
+      checkingWeb = false
+      guard mine == epoch else { return }
+      if signedIn, connectAfterSignIn, !connected {
         connectAfterSignIn = false
         connect()
       }
+      else if recheckWeb { pageChanged() }
     }
   }
 
@@ -230,7 +239,8 @@ final class AppModel {
     connecting = true
     let mine = epoch
     Task {
-      defer { connecting = false }
+      let generation = await session.currentGeneration // a sign-out from here on wins over this connection
+      defer { if mine == epoch { connecting = false } }
       guard await web.signedInOnWeb(), mine == epoch else {
         guard mine == epoch else { return }
         connectAfterSignIn = true
@@ -239,30 +249,43 @@ final class AppModel {
         return
       }
       do {
-        // Signed out (or moved to another installation) while the consent was open: that access is not kept.
         let credentials = try await web.authorize(transport: transport)
-        guard mine == epoch else { return }
-        if let credentials, credentials.installation == installation { await signIn(with: credentials) }
+        guard mine == epoch else { return } // signed out or moved on meanwhile: that access is not kept
+        if let credentials, credentials.installation == installation { await signIn(with: credentials, ifStill: generation) }
         else { message = L.menuBarNotConnected }
       }
-      catch SignInError.oauthOff { oauthOff = true; settings.show() }
-      catch SignInError.denied { message = L.denied }
-      catch SignInError.expired { message = L.expired }
-      catch { message = L.unreachable }
+      catch {
+        guard mine == epoch else { return } // an earlier connection's failure says nothing about this one
+        switch error {
+        case SignInError.oauthOff: oauthOff = true; settings.show()
+        case SignInError.denied: message = L.denied
+        case SignInError.expired: message = L.expired
+        default: message = L.unreachable
+        }
+      }
     }
   }
 
-  func signIn(with credentials: Credentials) async {
+  /// A personal token typed in Configuració (where OAuth is off).
+  func signIn(withToken token: String) async {
+    guard let installation else { return }
+    let generation = await session.currentGeneration
+    await signIn(with: Credentials(installation: installation, kind: .personalToken, accessToken: token), ifStill: generation)
+  }
+
+  /// Keeps the access only if nothing changed since `generation` (the Session checks it where it saves, so a sign-out
+  /// that ran first is never undone), and only for the installation still open.
+  private func signIn(with credentials: Credentials, ifStill generation: Int) async {
     let mine = epoch
     do {
-      try await session.signIn(credentials)
-      guard mine == epoch else { return } // signed out meanwhile: its sign-out, queued after this, forgets it
+      guard credentials.installation == installation,
+            try await session.signIn(credentials, ifStill: generation), mine == epoch else { return }
       clear()
       connected = true
       oauthOff = false
       await refresh()
     }
-    catch { message = L.unreachable }
+    catch { if mine == epoch { message = L.unreachable } }
   }
 
   /// Signs out of everything: the menu bar forgets its access at once (the server is told afterwards), the window signs
@@ -274,6 +297,7 @@ final class AppModel {
     epoch += 1
     clear()
     connected = false
+    connecting = false // an older connection still on its way ends on its own, and changes nothing
     connectAfterSignIn = false
     oauthOff = false
     installation = nil
