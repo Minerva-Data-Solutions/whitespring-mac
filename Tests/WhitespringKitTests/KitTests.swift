@@ -109,6 +109,21 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(store.load()?.refreshToken == "r2")
   }
 
+  @Test func aSignInPreparedBeforeASignOutIsNeverSaved() async throws {
+    let store = MemoryStore(nil)
+    let session = Session(store: store, transport: FakeServer { _ in (404, "") })
+    let prepared = await session.currentGeneration // e.g. the consent starts here
+    _ = await session.signOut()                      // the person signs out meanwhile
+    let late = Credentials(installation: ins, kind: .oauth, accessToken: "late", refreshToken: "r")
+    #expect(try await session.signIn(late, ifStill: prepared) == false)
+    #expect(store.load() == nil)
+    #expect(await session.isSignedIn == false)
+    // Prepared after the sign-out, it is kept.
+    let now = await session.currentGeneration
+    #expect(try await session.signIn(late, ifStill: now))
+    #expect(store.load() == late)
+  }
+
   @Test func aRevokedConnectionSignsOut() async {
     let server = FakeServer { r in r.url!.path.contains("oauth-authorization-server") ? (200, discovery) : (400, #"{"error":"invalid_grant"}"#) }
     let store = MemoryStore(Credentials(installation: ins, kind: .oauth, accessToken: "old", refreshToken: "r1", expiresAt: .distantPast))
@@ -265,5 +280,27 @@ let timerJSON = #"{"current":{"id":"e1","userId":"u","taskId":"t1","taskTitle":"
     #expect(Format.short("Maquetar la fitxa de producte de la botiga") == "Maquetar la fitxa de …".replacingOccurrences(of: " …", with: "…"))
     #expect(Format.short("Correu") == "Correu")
     #expect(Format.civilDay(JSON.parseInstant("2026-12-07T23:30:00Z")!, timeZone: TimeZone(identifier: "Europe/Andorra")!) == "2026-12-08")
+  }
+}
+
+@Suite struct DownloadsTests {
+  let folder = URL(filePath: "/Users/someone/Downloads")
+
+  @Test func keepsTheSuggestedName() {
+    #expect(Downloads.freeName(in: folder, for: "factura F-2026-0001.pdf", exists: { _ in false }).lastPathComponent == "factura F-2026-0001.pdf")
+  }
+
+  @Test func numbersANameAlreadyTaken() {
+    let taken: Set<String> = ["hores.csv", "hores 2.csv"]
+    #expect(Downloads.freeName(in: folder, for: "hores.csv", exists: { taken.contains($0.lastPathComponent) }).lastPathComponent == "hores 3.csv")
+    #expect(Downloads.freeName(in: folder, for: "notes", exists: { $0.lastPathComponent == "notes" }).lastPathComponent == "notes 2")
+  }
+
+  @Test func neverLeavesTheFolder() {
+    for bad in ["../../.ssh/authorized_keys", "/etc/passwd", "", "  ", ".zshrc", "a/../../b.txt"] {
+      let url = Downloads.freeName(in: folder, for: bad, exists: { _ in false })
+      #expect(url.deletingLastPathComponent().standardizedFileURL.path() == folder.standardizedFileURL.path() + "/", "\(bad)")
+      #expect(!url.lastPathComponent.hasPrefix("."), "\(bad)")
+    }
   }
 }

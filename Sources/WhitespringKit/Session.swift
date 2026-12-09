@@ -67,6 +67,17 @@ public actor Session {
     credentials = new
   }
 
+  /// The connection as it is now: a sign-in prepared from here (a consent, a token typed) is kept only if nothing
+  /// changed meanwhile. Saving and forgetting both happen here, in order, so a sign-out always wins over an older one.
+  public var currentGeneration: Int { generation }
+
+  /// Signs in only if there was no sign-out and no other sign-in since `expected`. False (and nothing saved) otherwise.
+  public func signIn(_ new: Credentials, ifStill expected: Int) throws -> Bool {
+    guard expected == generation else { return false }
+    try signIn(new)
+    return true
+  }
+
   /// Ends the connection on the server (OAuth) and forgets it here. False when the Keychain could not delete it.
   /// The connection is forgotten first, so a sign-in made while the revocation is under way is never touched.
   public func signOut() async -> Bool {

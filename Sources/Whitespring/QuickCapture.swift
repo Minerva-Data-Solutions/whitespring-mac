@@ -18,7 +18,7 @@ final class QuickCaptureController {
   }
 
   func show() {
-    guard model.signedIn else { return }
+    guard model.connected else { return }
     if let panel, panel.isVisible { // already open: keep what is typed
       NSApp.activate()
       panel.makeKeyAndOrderFront(nil)

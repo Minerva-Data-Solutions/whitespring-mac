@@ -1,12 +1,15 @@
 # Whitespring for Mac
 
-A small native menu bar app for [Whitespring](https://github.com/Minerva-Data-Solutions/whitespring): the running
-timer at a glance, start the suggested task, switch or stop with one click, and jot something down on today's quick
-list from anywhere with a global shortcut (⌃⌥Space by default). Everything else stays in the web app.
+The Mac app for [Whitespring](https://github.com/Minerva-Data-Solutions/whitespring): the whole of your installation
+in a window of its own (Dock, ⌘Tab, back and forward, downloads), and in the menu bar the running timer at a glance,
+start the suggested task, switch or stop with one click, and jot something down on today's quick list from anywhere
+with a global shortcut (⌃⌥Space by default).
 
-It is built to be light: no Dock icon, no web view, no dependencies, about 1 MB on disk and under 20 MB of memory. It
-reads the server every 30 seconds, when the Mac wakes and after each action, and shows the time as `h:mm`, so it
-stays at 0 % CPU between reads. The server holds the truth: offline, the app shows it and changes nothing.
+The window is the installation's own web app in a `WKWebView`, so everything the web gains shows up here with no
+work. Pages of the installation stay in the window; any other address opens in your browser. The menu bar part is
+native and light: it reads the server every 30 seconds, when the Mac wakes and after each action, and shows the time
+as `h:mm`. The server holds the truth: offline, the app shows it and changes nothing. No dependencies, about 1 MB on
+disk.
 
 ## Requirements
 
@@ -16,9 +19,11 @@ stays at 0 % CPU between reads. The server holds the truth: offline, the app sho
 
 ## Signing in
 
-Open **Configuració…**, type the installation's address and press **Entra**. The browser asks you to sign in and
-allow «Whitespring per a Mac»; it then returns to the app through `app.whitespring.desktop:/oauth`. The tokens live in
-your login Keychain on this Mac only. **Tanca la sessió** revokes them on the server.
+The first time, the window asks for the installation's address and shows its sign-in page. Once you are in, the menu
+bar asks for its own access on the installation's consent page, in the same window («Whitespring per a Mac»); the
+answer comes back through `app.whitespring.desktop:/oauth` without leaving the app. If you skip it, use **Connecta la
+barra de menús…** later. The tokens live in your login Keychain on this Mac only, the web's cookies in the app.
+**Tanca la sessió** (Configuració) signs out of both, revokes the token on the server and forgets the cookies.
 
 You can see and revoke the app's access from the web: Configuració → Accés per API → Assistents connectats.
 
@@ -38,8 +43,9 @@ An ad-hoc signed build opens on another Mac only after allowing it once in Syste
 ## Layout
 
 - `Sources/WhitespringKit`: everything that can be tested without a screen: the installation address, OAuth with
-  PKCE, the session (one token renewal at a time), the API client and the time formatting.
-- `Sources/Whitespring`: the app: the menu, the quick capture panel, settings, the Keychain and the global shortcut.
+  PKCE, the session (one token renewal at a time), the API client, download names and the time formatting.
+- `Sources/Whitespring`: the app: the window (`WebWindow.swift`), the menu, the quick capture panel, settings, the
+  Keychain and the global shortcut.
 - `Tests/WhitespringKitTests`: behaviour tests against a fake server.
 
 ## License

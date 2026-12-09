@@ -1,5 +1,5 @@
-// Whitespring for Mac: lives in the menu bar (no Dock icon, LSUIElement), as a native menu: the timer, what's next, a
-// shortcut to note things down, and the way to the web app. Everything else stays on the web.
+// Whitespring for Mac: a window with the installation's web app (the whole of Whitespring, in the Dock and ⌘Tab), and
+// in the menu bar the timer, what's next and a shortcut to note things down.
 import AppKit
 import SwiftUI
 import WhitespringKit
@@ -15,20 +15,46 @@ struct WhitespringApp: App {
       BarLabel(model: delegate.model)
     }
     .menuBarExtraStyle(.menu)
+    .commands { WindowCommands(model: delegate.model) }
   }
 }
 
-/// An app without a Dock icon shows nothing when it opens. So opening it again (from Finder or Launchpad) brings up
-/// its settings, and so does the first launch until it is signed in: the person always sees that it is running, even
-/// when the menu bar is too full to show its icon.
+/// The app menu's Configuració, and a browser's Visualització: back, forward, reload, home and zoom.
+struct WindowCommands: Commands {
+  let model: AppModel
+
+  var body: some Commands {
+    CommandGroup(replacing: .appSettings) {
+      Button(L.settings) { model.settings.show() }.keyboardShortcut(",")
+    }
+    CommandGroup(before: .toolbar) {
+      Button(L.back) { model.web.webView.goBack() }.keyboardShortcut("[")
+      Button(L.forward) { model.web.webView.goForward() }.keyboardShortcut("]")
+      Button(L.reload) { model.web.reload() }.keyboardShortcut("r")
+      Button(L.home) { model.web.goHome() }.keyboardShortcut("h", modifiers: [.command, .shift])
+      Divider()
+      Button(L.zoomIn) { model.web.webView.pageZoom = min(model.web.webView.pageZoom + 0.1, 3) }.keyboardShortcut("+")
+      Button(L.zoomOut) { model.web.webView.pageZoom = max(model.web.webView.pageZoom - 0.1, 0.5) }.keyboardShortcut("-")
+      Button(L.zoomReset) { model.web.webView.pageZoom = 1 }.keyboardShortcut("0")
+      Divider()
+    }
+    CommandGroup(after: .windowArrangement) {
+      Button(L.appName) { model.openWindow() }.keyboardShortcut("1")
+    }
+  }
+}
+
+/// Clicking the Dock icon brings the window back; closing the window leaves the menu bar running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
   let model = AppModel()
 
   func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-    model.settings.show()
+    model.openWindow() // even when Configuració or a preview is the window still open
     return false
   }
+
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }
 
 /// The menu bar item: an icon, and the running task with its time. The time is `h:mm`, refreshed with each read of
@@ -43,7 +69,7 @@ struct BarLabel: View {
         .accessibilityLabel("\(L.appName): \(L.running), \(title)")
     }
     else {
-      Image(systemName: model.offline ? "wifi.slash" : (model.signedIn ? "checklist" : "person.crop.circle.badge.questionmark"))
+      Image(systemName: model.offline ? "wifi.slash" : (model.connected ? "checklist" : "person.crop.circle.badge.questionmark"))
         .accessibilityLabel(model.offline ? "\(L.appName): \(L.offline)" : L.appName)
     }
   }
@@ -53,8 +79,14 @@ struct MenuContent: View {
   let model: AppModel
 
   var body: some View {
-    if !model.signedIn {
-      Button(L.signedOut) { openSettings() }
+    if model.installation == nil {
+      Button(L.signedOut) { model.openWindow() }
+    }
+    else if !model.connected {
+      Button(model.connecting ? L.connecting : L.connectMenuBar) { model.connect() }.disabled(model.connecting)
+      if let msg = model.message { Text(msg) }
+      Divider()
+      Button(L.openWeb) { model.openWindow() }
     }
     else {
       if model.offline {
@@ -92,7 +124,7 @@ struct MenuContent: View {
       }
       Divider()
       Button("\(L.quickAdd)  \(model.shortcut.label)") { model.capture.show() }.disabled(model.offline)
-      Button(L.openWeb) { model.openWeb() }
+      Button(L.openWeb) { model.openWindow() }
       Button(L.refresh) { model.refreshSoon() }
     }
     Divider()
