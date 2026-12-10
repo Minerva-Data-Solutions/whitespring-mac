@@ -64,13 +64,24 @@ struct BarLabel: View {
 
   var body: some View {
     if let title = model.barTitle {
-      Label(title, systemImage: model.offline ? "wifi.slash" : "timer")
-        .labelStyle(.titleAndIcon)
-        .accessibilityLabel("\(L.appName): \(L.running), \(title)")
+      if model.offline {
+        Label(title, systemImage: "wifi.slash")
+          .labelStyle(.titleAndIcon)
+          .accessibilityLabel("\(L.appName): \(L.running), \(title)")
+      }
+      else {
+        Label { Text(title) } icon: { Image(nsImage: BrandMark.menuBarIcon) }
+          .labelStyle(.titleAndIcon)
+          .accessibilityLabel("\(L.appName): \(L.running), \(title)")
+      }
+    }
+    else if model.offline {
+      Image(systemName: "wifi.slash")
+        .accessibilityLabel("\(L.appName): \(L.offline)")
     }
     else {
-      Image(systemName: model.offline ? "wifi.slash" : (model.connected ? "checklist" : "person.crop.circle.badge.questionmark"))
-        .accessibilityLabel(model.offline ? "\(L.appName): \(L.offline)" : L.appName)
+      Image(nsImage: BrandMark.menuBarIcon)
+        .accessibilityLabel(L.appName)
     }
   }
 }
