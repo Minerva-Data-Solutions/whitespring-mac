@@ -1,18 +1,30 @@
 import AppKit
 
+/// The Whitespring coil («Molla») for the menu bar: the strands of shared/utils/brand-mark.ts in the main repository, on
+/// the same 128 × 128 grid. A template image, so macOS picks its colour; without the lilac tile, which only the app
+/// icon (Resources/icon-512.png) has.
 @MainActor
 enum BrandMark {
   static let menuBarIcon: NSImage = makeMenuBarIcon()
 
-  private static let silhouette: [(CGFloat, CGFloat)] = [
-    (16, 39), (32, 39), (44, 69), (56, 39), (72, 39), (84, 69), (96, 39), (112, 39),
-    (92, 89), (76, 89), (64, 59), (52, 89), (36, 89),
+  private typealias Strand = (from: CGPoint, to: CGPoint)
+  private static let stroke: CGFloat = 11.5
+  private static let front: [Strand] = [
+    (CGPoint(x: 37, y: 112), CGPoint(x: 91, y: 98)),
+    (CGPoint(x: 37, y: 97.5), CGPoint(x: 91, y: 83.5)),
+    (CGPoint(x: 37, y: 79.6), CGPoint(x: 91, y: 65.6)),
+    (CGPoint(x: 37, y: 58.3), CGPoint(x: 91, y: 44.3)),
+    (CGPoint(x: 37, y: 33.6), CGPoint(x: 91, y: 19.6)),
   ]
-  private static let retorn: [(CGFloat, CGFloat)] = [(36, 89), (56, 39), (64, 59), (52, 89)]
-  private static let revers: [(CGFloat, CGFloat)] = [(56, 39), (74, 44), (84, 69), (76, 89)]
+  private static let back: [Strand] = [
+    (CGPoint(x: 91, y: 98), CGPoint(x: 37, y: 97.5)),
+    (CGPoint(x: 91, y: 83.5), CGPoint(x: 37, y: 79.6)),
+    (CGPoint(x: 91, y: 65.6), CGPoint(x: 37, y: 58.3)),
+    (CGPoint(x: 91, y: 44.3), CGPoint(x: 37, y: 33.6)),
+  ]
 
   private static func makeMenuBarIcon() -> NSImage {
-    let size = NSSize(width: 22, height: 18)
+    let size = NSSize(width: 14, height: 18)
     let image = NSImage(size: size)
     for scale in [1, 2, 3] {
       image.addRepresentation(render(size: size, scale: scale))
@@ -39,46 +51,28 @@ enum BrandMark {
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
     if let ctx = NSGraphicsContext.current?.cgContext {
-      ctx.translateBy(x: 0, y: size.height)
-      ctx.scaleBy(x: 1, y: -1)
-      ctx.setAllowsAntialiasing(true)
-      ctx.setShouldAntialias(true)
+      // The grid's y goes down. The coil spans 13.85…117.75, so its middle (64, 65.8) goes to the image's.
+      let s = (size.height - 1) / 103.9
+      ctx.translateBy(x: size.width / 2, y: size.height / 2)
+      ctx.scaleBy(x: s, y: -s)
+      ctx.translateBy(x: -64, y: -65.8)
+      ctx.setLineCap(.round)
+      ctx.setLineWidth(stroke)
 
-      let padX: CGFloat = 0.5
-      let drawW = size.width - padX * 2
-      let s = drawW / 96.0
-      let drawH = 50.0 * s
-      let offX = padX - 16.0 * s
-      let offY = (size.height - drawH) / 2.0 - 39.0 * s
-
-      func path(_ points: [(CGFloat, CGFloat)]) -> CGPath {
-        let p = CGMutablePath()
-        for (i, pt) in points.enumerated() {
-          let c = CGPoint(x: offX + pt.0 * s, y: offY + pt.1 * s)
-          if i == 0 { p.move(to: c) } else { p.addLine(to: c) }
-        }
-        p.closeSubpath()
-        return p
-      }
-
-      let base = path(silhouette)
-      ctx.addPath(base)
-      ctx.setFillColor(NSColor.black.withAlphaComponent(0.75).cgColor)
-      ctx.fillPath()
-
-      ctx.addPath(base)
-      ctx.clip()
-      ctx.setBlendMode(.copy)
-
-      ctx.addPath(path(retorn))
-      ctx.setFillColor(NSColor.black.cgColor)
-      ctx.fillPath()
-
-      ctx.addPath(path(revers))
-      ctx.setFillColor(NSColor.black.withAlphaComponent(0.45).cgColor)
-      ctx.fillPath()
+      // The strands behind first, lighter; the ones in front are solid and cover them.
+      draw(back, alpha: 0.4, in: ctx)
+      draw(front, alpha: 1, in: ctx)
     }
     NSGraphicsContext.restoreGraphicsState()
     return rep
+  }
+
+  private static func draw(_ strands: [Strand], alpha: CGFloat, in ctx: CGContext) {
+    ctx.setStrokeColor(NSColor.black.withAlphaComponent(alpha).cgColor)
+    for strand in strands {
+      ctx.move(to: strand.from)
+      ctx.addLine(to: strand.to)
+    }
+    ctx.strokePath()
   }
 }
